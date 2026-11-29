@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TVFocusGuideView, View } from 'react-native';
 import type { AudioTrack, SubtitleTrack } from 'expo-video';
 import { colors, fonts } from '../theme';
 import type { PlayerControls, VideoQuality } from './usePurePlayer';
@@ -30,8 +30,20 @@ function Option({ label, onPress, selected, preferred = false, disabled = false 
   preferred?: boolean;
   disabled?: boolean;
 }) {
+  const pressableRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!Platform.isTV || !preferred) return;
+    const timer = setTimeout(() => {
+      pressableRef.current?.requestTVFocus?.();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [preferred]);
+
   return (
     <Pressable
+      ref={pressableRef}
+      focusable
       accessibilityRole={selected === undefined ? 'button' : 'radio'}
       accessibilityState={{ checked: selected, disabled }}
       hasTVPreferredFocus={Platform.isTV && preferred}
@@ -246,7 +258,8 @@ export function TrackSettings({
         <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={onClose} />
         <View accessibilityViewIsModal style={styles.panel}>
           <Text accessibilityRole="header" style={styles.heading}>{headings[mode]}</Text>
-          <ScrollView>
+          <TVFocusGuideView autoFocus style={styles.listGuide}>
+            <ScrollView removeClippedSubviews={false} showsVerticalScrollIndicator={false}>
             {mode === 'quality' && (
               <>
                 <Option label={videoQuality === 'auto' && videoSize ? `Auto (${videoSize.height}p)` : 'Auto'}
@@ -298,7 +311,8 @@ export function TrackSettings({
               </>
             )}
             {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-          </ScrollView>
+            </ScrollView>
+          </TVFocusGuideView>
         </View>
       </View>
     </Modal>
@@ -307,14 +321,15 @@ export function TrackSettings({
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 18, backgroundColor: 'rgba(0, 0, 0, 0.75)' },
-  panel: { width: '100%', maxWidth: 360, maxHeight: '85%', padding: 16, gap: 8, borderRadius: 16,
+  panel: { width: '100%', maxWidth: 380, maxHeight: '85%', padding: 16, gap: 8, borderRadius: 16,
     backgroundColor: '#0A0A0AF8', borderWidth: 1, borderColor: '#1F1F1F' },
+  listGuide: { flexShrink: 1 },
   heading: { color: colors.text, fontSize: 20, fontFamily: fonts.bold },
-  option: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 10,
-    borderWidth: 1.5, borderColor: 'transparent', borderRadius: 8 },
-  selected: { backgroundColor: 'rgba(56, 189, 248, 0.15)', borderColor: colors.accent },
+  option: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 46, paddingHorizontal: 12,
+    borderWidth: 1.5, borderColor: 'transparent', borderRadius: 10, marginVertical: 2 },
+  selected: { backgroundColor: 'rgba(56, 189, 248, 0.14)' },
   pressed: { backgroundColor: colors.pressed },
-  focus: { borderColor: colors.focus, backgroundColor: colors.selected },
+  focus: { borderColor: '#FFFFFF', backgroundColor: 'rgba(255, 255, 255, 0.14)' },
   label: { color: colors.text, fontFamily: fonts.regular, fontSize: 15, flex: 1 },
   check: { color: colors.accent, fontSize: 18, fontFamily: fonts.bold },
   error: { color: colors.error, fontFamily: fonts.regular },

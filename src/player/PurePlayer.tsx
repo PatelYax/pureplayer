@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useSta
 import { ActivityIndicator, Animated, AppState, BackHandler, Dimensions, Easing, Platform, Pressable, StyleSheet, Text, useTVEventHandler, View, type AppStateStatus, type GestureResponderEvent, type ImageSourcePropType } from 'react-native';
 import { CastButton } from 'react-native-google-cast';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { colors, fonts } from '../theme';
 import { PauseDetails, type PauseMetadata } from './PauseDetails';
 import { TrackSettings, type TrackSettingsMode } from './TrackSettings';
@@ -209,7 +209,10 @@ function IconButton({ icon, label, onPress, disabled, primary, compact, step }: 
   step?: '-10' | '+10';
 }) {
   const [isFocused, setIsFocused] = useState(false);
-  const iconColor = isFocused ? '#000000' : colors.text;
+  const iconColor = isFocused ? colors.accent : 'rgba(255, 255, 255, 0.82)';
+  const iconSize = primary ? 36 : compact || step ? 22 : 28;
+  const glowSize = primary ? 72 : compact ? 44 : 56;
+  const gradId = `glow-${icon}-${primary ? 'p' : compact ? 'c' : 's'}`;
 
   return (
     <Pressable
@@ -230,7 +233,25 @@ function IconButton({ icon, label, onPress, disabled, primary, compact, step }: 
         disabled && styles.disabled,
       ]}
     >
-      <Svg accessible={false} width={primary ? 36 : compact || step ? 22 : 28} height={primary ? 36 : compact || step ? 22 : 28} viewBox="0 0 24 24">
+      {isFocused && (
+        <Svg
+          accessible={false}
+          width={glowSize}
+          height={glowSize}
+          viewBox="0 0 100 100"
+          style={styles.iconGlowLayer}
+        >
+          <Defs>
+            <RadialGradient id={gradId} cx="50%" cy="50%" r="50%">
+              <Stop offset="0%" stopColor={colors.accent} stopOpacity="0.55" />
+              <Stop offset="45%" stopColor={colors.accent} stopOpacity="0.22" />
+              <Stop offset="100%" stopColor={colors.accent} stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Circle cx="50" cy="50" r="50" fill={`url(#${gradId})`} />
+        </Svg>
+      )}
+      <Svg accessible={false} width={iconSize} height={iconSize} viewBox="0 0 24 24">
         {!isFocused && (
           <Path d={icons[icon]} fill="none" stroke="#000B" strokeWidth={3.5} strokeLinecap="round" strokeLinejoin="round" />
         )}
@@ -374,7 +395,7 @@ export function PurePlayer({
 function PlayerSession({
   source, onEvent, onSaveProgress, controls = true, autoRotate = false, initialOrientation, lockedOrientation,
   onExit, onBack, onClose, backRoute, navigate, onNext, onPrev, skipIntro, timedActions,
-  ref, initialPosition, autoPlay, preferredTracks, onTracksChanged, autoFixSeekIndex, autoFixMkvWebm, title, subtitle, pauseMetadata, poster, showPosterAccentBar = true,
+  ref, initialPosition, autoPlay, preferredTracks, onTracksChanged, title, subtitle, pauseMetadata, poster, showPosterAccentBar = true,
   hideBackButton = Platform.isTV,
 }: PurePlayerProps) {
   const [startedSourceId, setStartedSourceId] = useState<number | null>(null);
@@ -393,12 +414,18 @@ function PlayerSession({
         reason: event.ended ? 'ended' : (event.reason as SaveProgressReason) || 'pause',
       });
     }
-  }, { initialPosition, autoPlay, preferredTracks, onTracksChanged, autoFixSeekIndex, autoFixMkvWebm });
+  }, { initialPosition, autoPlay, preferredTracks, onTracksChanged });
   const screen = Dimensions.get('screen');
   const cast = usePlaybackCast(
     controls && Platform.OS === 'android' && !Platform.isTV && Math.min(screen.width, screen.height) < 600 &&
     /^https?:\/\//i.test(source.uri),
-    source, () => player.getPlaybackSnapshot().position, player.pause, title, subtitle,
+    source,
+    () => player.getPlaybackSnapshot().position,
+    player.pause,
+    title,
+    subtitle,
+    player.audioTrack?.language ?? null,
+    player.subtitleTrack?.language ?? null,
   );
   const playerControls: PlayerControls = {
     play: player.play, pause: player.pause, replay: player.replay, seekTo: player.seekTo, seekBy: player.seekBy,
@@ -537,22 +564,22 @@ function PlayerSession({
 
   useTVEventHandler(({ eventType }) => {
     if (!Platform.isTV || eventType === 'focus' || eventType === 'blur') return;
-    if (eventType === 'up' || eventType === 'down') {
-      if (hasPauseMetadata) {
-        if (showPauseDetails) {
-          dismissPauseDetails();
-        } else {
-          if (player.isPlaying) player.pause();
-          setPauseDetailsVisible(true);
-        }
-        return;
-      }
-    }
+    if (trackSettings) return;
     if (showPauseDetails) {
       dismissPauseDetails();
-    } else {
-      noteControlsActivity();
+      return;
     }
+    // Only open PauseDetails on Down when controls & track menu are hidden;
+    // pressing Up when controls are visible must navigate freely to Audio/Subtitles/Back.
+    if (eventType === 'down' && !showControls && !trackSettings && hasPauseMetadata) {
+      if (player.isPlaying) player.pause();
+      setPauseDetailsVisible(true);
+      return;
+    }
+    if (!showControls && (eventType === 'up' || eventType === 'select')) {
+      setControlsVisible(true);
+    }
+    noteControlsActivity();
   });
 
   useEffect(() => {
@@ -865,13 +892,13 @@ function PlayerSession({
                 <View pointerEvents="box-none" style={styles.tools}>
                   {onPrev && <IconButton icon="previous" label="Previous video" compact onPress={onPrev} />}
                   {onNext && <IconButton icon="next" label="Next video" compact onPress={onNext} />}
-                  {!cast.casting && player.subtitleTracks.length > 0 && (
+                  {player.subtitleTracks.length > 0 && (
                     <IconButton icon="subtitles" label="Subtitles" compact onPress={() => setTrackSettings('subtitles')} />
                   )}
-                  {!cast.casting && player.audioTracks.length > 1 && (
+                  {player.audioTracks.length > 1 && (
                     <IconButton icon="audio" label="Audio tracks" compact onPress={() => setTrackSettings('audio')} />
                   )}
-                  {!cast.casting && (player.videoQualities.length > 1 || player.videoQuality !== 'auto') && (
+                  {(player.videoQualities.length > 1 || player.videoQuality !== 'auto') && (
                     <IconButton icon="quality" label="Video quality" compact onPress={() => setTrackSettings('quality')} />
                   )}
                   {cast.available && <CastButton accessibilityLabel="Cast" tintColor={colors.text} style={styles.compactIcon} />}
@@ -879,7 +906,10 @@ function PlayerSession({
               </View>
               <View pointerEvents="box-none" style={styles.center}>
                 {cast.casting ? (
-                  <PlayerButton label="Cast controls" onPress={cast.openControls} />
+                  <View style={styles.row}>
+                    <PlayerButton label="Cast controls" onPress={cast.openControls} />
+                    <PlayerButton label="Stop casting" onPress={cast.stopCasting} />
+                  </View>
                 ) : loading ? (
                   <ActivityIndicator size="large" color={colors.accent} accessibilityLabel="Loading video" />
                 ) : player.error ? (
@@ -1004,7 +1034,7 @@ function PlayerSession({
         <PauseDetails metadata={pauseMetadata} visible={showPauseDetails} onDismiss={dismissPauseDetails} landscape={landscape}
           bottom={insets.bottom + edge * 2} left={insets.left + edge * 2} right={insets.right + edge * 2} />
       )}
-      {controls && trackSettings && !cast.casting && (
+      {controls && trackSettings && (
         <TrackSettings
           mode={trackSettings}
           audioTracks={player.audioTracks}
@@ -1062,8 +1092,12 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Platform.isTV ? 26 : 12 },
   hideRow: { opacity: 0 },
   iconButton: {
-    width: 50, height: 50, borderRadius: 25, borderWidth: 2, borderColor: 'transparent',
-    backgroundColor: 'transparent', alignItems: 'center', justifyContent: 'center',
+    width: 50, height: 50, borderRadius: 25, borderWidth: 0, borderColor: 'transparent',
+    backgroundColor: 'transparent', alignItems: 'center', justifyContent: 'center', overflow: 'visible',
+  },
+  iconGlowLayer: {
+    position: 'absolute',
+    pointerEvents: 'none',
   },
   compactIcon: { width: 44, height: 44, borderRadius: 22 },
   primaryIcon: {
@@ -1075,27 +1109,19 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   primaryFocused: {
-    backgroundColor: colors.focus,
-    borderColor: '#FFFFFF',
-    transform: [{ scale: 1.15 }],
-    shadowColor: colors.focus,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.85,
-    shadowRadius: 16,
-    elevation: 12,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    borderColor: 'transparent',
+    transform: [{ scale: 1.18 }],
   },
   controlFocused: {
-    backgroundColor: colors.focus,
-    borderColor: '#FFFFFF',
-    transform: [{ scale: 1.10 }],
-    shadowColor: colors.focus,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.75,
-    shadowRadius: 12,
-    elevation: 8,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    borderColor: 'transparent',
+    transform: [{ scale: 1.16 }],
   },
-  stepLabel: { color: colors.text, fontSize: 12, fontFamily: fonts.bold, textShadowColor: '#000', textShadowRadius: 4 },
-  stepLabelFocused: { color: '#000000', textShadowColor: 'transparent' },
+  stepLabel: { color: 'rgba(255, 255, 255, 0.82)', fontSize: 12, fontFamily: fonts.bold, textShadowColor: '#000', textShadowRadius: 4 },
+  stepLabelFocused: { color: colors.accent, textShadowColor: colors.accent, textShadowRadius: 8 },
   button: {
     minHeight: Platform.isTV ? 54 : 48,
     justifyContent: 'center',

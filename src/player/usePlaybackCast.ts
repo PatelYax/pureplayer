@@ -1,6 +1,11 @@
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useState } from 'react';
+import { Platform } from 'react-native';
 import GoogleCast, { PlayServicesState, type CastSession } from 'react-native-google-cast';
+import * as Notifications from 'expo-notifications';
 import type { PlayerSource } from './usePurePlayer';
+
+const CAST_CHANNEL_ID = 'pureplayer_cast';
+const CAST_NOTIF_ID = 'pureplayer_active_cast';
 
 function getContentType(source: PlayerSource) {
   const path = source.uri.split(/[?#]/, 1)[0].toLowerCase();
@@ -11,6 +16,42 @@ function getContentType(source: PlayerSource) {
   return undefined;
 }
 
+function langMatches(trackLang: string | undefined, targetLang: string | null | undefined): boolean {
+  if (!trackLang || !targetLang) return false;
+  const a = trackLang.toLowerCase().split(/[-_]/)[0];
+  const b = targetLang.toLowerCase().split(/[-_]/)[0];
+  return a === b || a.startsWith(b.slice(0, 2)) || b.startsWith(a.slice(0, 2));
+}
+
+async function syncTracksOnReceiver(
+  session: CastSession,
+  audioLang: string | null | undefined,
+  subtitleLang: string | null | undefined,
+) {
+  try {
+    const status = await session.client.getMediaStatus();
+    const tracks = (status?.mediaInfo?.mediaTracks ?? []) as {
+      id: number;
+      type?: string;
+      language?: string;
+    }[];
+    if (tracks.length === 0) return;
+
+    const activeIds: number[] = [];
+    if (audioLang) {
+      const audioMatch = tracks.find((t) => t.type === 'audio' && langMatches(t.language, audioLang));
+      if (audioMatch) activeIds.push(audioMatch.id);
+    }
+    if (subtitleLang) {
+      const subMatch = tracks.find((t) => t.type === 'text' && langMatches(t.language, subtitleLang));
+      if (subMatch) activeIds.push(subMatch.id);
+    }
+    await session.client.setActiveTrackIds(activeIds);
+  } catch {
+    // Receiver may not expose separate mediaTracks for single-track streams
+  }
+}
+
 export function usePlaybackCast(
   enabled: boolean,
   source: PlayerSource,
@@ -18,12 +59,20 @@ export function usePlaybackCast(
   pauseLocal: () => void,
   title?: string,
   subtitle?: string,
+  audioLanguage?: string | null,
+  subtitleLanguage?: string | null,
 ) {
   const [available, setAvailable] = useState(false);
   const [session, setSession] = useState<CastSession | null>(null);
   const [casting, setCasting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const playback = useEffectEvent(() => ({ startTime: getPosition(), title, subtitle }));
+  const playback = useEffectEvent(() => ({
+    startTime: getPosition(),
+    title,
+    subtitle,
+    audioLanguage,
+    subtitleLanguage,
+  }));
   const pause = useEffectEvent(() => pauseLocal());
   const contentType = getContentType(source);
   const { uri } = source;
@@ -60,26 +109,97 @@ export function usePlaybackCast(
     };
   }, [enabled]);
 
+  // Listen for taps on PurePlayer's active-cast notification so tapping opens Cast expanded controls directly
   useEffect(() => {
-    setCasting(false);
-    setError(null);
-    if (!enabled || !session) return;
+    if (!enabled) return;
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as Record<string, unknown>;
+      if (data?.action === 'open_cast_controls') {
+        void GoogleCast.showExpandedControls().catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, [enabled]);
+
+  // Maintain silent Android notification while casting so tapping returns directly to Cast controls
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    if (!enabled || !casting) {
+      void Notifications.dismissNotificationAsync(CAST_NOTIF_ID).catch(() => {});
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        await Notifications.setNotificationChannelAsync(CAST_CHANNEL_ID, {
+          name: 'Active Cast',
+          importance: 2,
+          sound: null,
+          enableVibrate: false,
+          vibrationPattern: [],
+          showBadge: false,
+        });
+        if (cancelled) return;
+        await Notifications.scheduleNotificationAsync({
+          identifier: CAST_NOTIF_ID,
+          content: {
+            title: title ? `Casting · ${title}` : 'Casting to TV',
+            body: 'Tap to open Cast controls or stop casting',
+            sound: false,
+            data: { action: 'open_cast_controls' },
+            sticky: true,
+            autoDismiss: false,
+            vibrate: [],
+          },
+          trigger: { channelId: CAST_CHANNEL_ID },
+        });
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+      void Notifications.dismissNotificationAsync(CAST_NOTIF_ID).catch(() => {});
+    };
+  }, [enabled, casting, title]);
+
+  useEffect(() => {
+    if (!enabled || !session) {
+      Promise.resolve().then(() => {
+        setCasting(false);
+        setError(null);
+      });
+      return;
+    }
     let active = true;
-    const { startTime, title, subtitle } = playback();
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const { startTime, title: mediaTitle, subtitle: mediaSubtitle, audioLanguage: initAudio, subtitleLanguage: initSub } = playback();
 
     async function load() {
+      setError(null);
       const status = await session?.client.getMediaStatus();
       if (!active || !session) return;
       if (status?.mediaInfo?.contentUrl !== uri || status.playerState === 'idle') {
         await session.client.loadMedia({
           autoplay: true,
           startTime,
-          mediaInfo: { contentUrl: uri, contentType, metadata: { type: 'generic', title, subtitle } },
+          mediaInfo: {
+            contentUrl: uri,
+            contentType,
+            metadata: { type: 'generic', title: mediaTitle, subtitle: mediaSubtitle },
+          },
         });
       }
-      if (!active) return;
+      if (!active || !session) return;
       pause();
       setCasting(true);
+
+      await syncTracksOnReceiver(session, initAudio, initSub);
+      retryTimer = setTimeout(() => {
+        if (active && session) {
+          void syncTracksOnReceiver(session, initAudio, initSub);
+        }
+      }, 1500);
     }
 
     void load().catch((cause: unknown) => {
@@ -87,17 +207,41 @@ export function usePlaybackCast(
       console.warn('PurePlayer could not load media on the Cast receiver.', cause);
       setError('Could not cast this video. Check that the TV can open the stream URL.');
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [enabled, session, uri, contentType]);
 
-  async function openControls() {
+  // Sync audio & subtitle language changes to the active Cast receiver
+  useEffect(() => {
+    if (!enabled || !casting || !session) return;
+    void syncTracksOnReceiver(session, audioLanguage, subtitleLanguage);
+  }, [enabled, casting, session, audioLanguage, subtitleLanguage]);
+
+  const openControls = useCallback(async () => {
     try {
       await GoogleCast.showExpandedControls();
     } catch (cause) {
       console.warn('PurePlayer could not open Cast controls.', cause);
       setError('Could not open Cast controls. Use the Cast button to manage your connection.');
     }
-  }
+  }, []);
 
-  return { available: enabled && available, casting: enabled && casting, error, openControls };
+  const stopCasting = useCallback(async () => {
+    try {
+      await GoogleCast.getSessionManager().endCurrentSession(true);
+      setCasting(false);
+    } catch (cause) {
+      console.warn('PurePlayer could not stop Google Cast session.', cause);
+    }
+  }, []);
+
+  return {
+    available: enabled && available,
+    casting: enabled && casting,
+    error,
+    openControls,
+    stopCasting,
+  };
 }
