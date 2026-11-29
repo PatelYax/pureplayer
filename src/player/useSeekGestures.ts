@@ -37,9 +37,12 @@ export function useSeekGestures(position: number, duration: number | null, seekT
 
   function queue(direction: Direction, distance = step) {
     const { duration, position } = latest.current;
-    if (duration === null) return;
     if (target.current === null) base.current = position;
-    const next = Math.min(duration, Math.max(0, (target.current ?? position) + direction * distance));
+    const rawNext = (target.current ?? position) + direction * distance;
+    const next =
+      duration !== null && duration > 0
+        ? Math.min(duration, Math.max(0, rawNext))
+        : Math.max(0, rawNext);
     target.current = next;
     setPreview(next);
     const delta = next - base.current;
@@ -90,18 +93,18 @@ export function useSeekGestures(position: number, duration: number | null, seekT
   return {
     preview, feedback, cancelSeek,
     tapVideo(direction: Direction | null, toggle: () => void) {
-      if (target.current !== null && direction !== null && enabled && duration !== null) {
+      if (target.current !== null && direction !== null && enabled) {
         queue(direction);
         return;
       }
       const time = Date.now();
-      if (direction !== null && enabled && duration !== null && tap.current?.direction === direction && time - tap.current.time <= 300) {
+      if (direction !== null && enabled && tap.current?.direction === direction && time - tap.current.time <= 300) {
         tap.current = null;
         queue(direction);
         return;
       }
       if (timer.current !== null) clearTimeout(timer.current);
-      if (direction === null || !enabled || duration === null) {
+      if (direction === null || !enabled) {
         cancelSeek();
         toggle();
         return;

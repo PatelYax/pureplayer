@@ -208,6 +208,9 @@ function IconButton({ icon, label, onPress, disabled, primary, compact, step }: 
   compact?: boolean;
   step?: '-10' | '+10';
 }) {
+  const [isFocused, setIsFocused] = useState(false);
+  const iconColor = isFocused ? '#000000' : colors.text;
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -215,28 +218,36 @@ function IconButton({ icon, label, onPress, disabled, primary, compact, step }: 
       accessibilityState={{ disabled }}
       disabled={disabled}
       hasTVPreferredFocus={Platform.isTV && primary && !disabled}
+      onFocus={() => setIsFocused(true)}
+      onBlur={() => setIsFocused(false)}
       onPress={onPress}
       style={({ focused, pressed }) => [
         styles.iconButton,
         compact && styles.compactIcon,
         primary && styles.primaryIcon,
         pressed && styles.active,
-        focused && styles.focused,
+        focused && (primary ? styles.primaryFocused : styles.controlFocused),
         disabled && styles.disabled,
       ]}
     >
       <Svg accessible={false} width={primary ? 36 : compact || step ? 22 : 28} height={primary ? 36 : compact || step ? 22 : 28} viewBox="0 0 24 24">
-        <Path d={icons[icon]} fill="none" stroke="#000B" strokeWidth={3.5} strokeLinecap="round" strokeLinejoin="round" />
+        {!isFocused && (
+          <Path d={icons[icon]} fill="none" stroke="#000B" strokeWidth={3.5} strokeLinecap="round" strokeLinejoin="round" />
+        )}
         <Path
           d={icons[icon]}
-          fill={primary ? colors.text : 'none'}
-          stroke={colors.text}
+          fill={primary ? iconColor : 'none'}
+          stroke={iconColor}
           strokeWidth={primary ? 1 : 1.8}
           strokeLinecap="round"
           strokeLinejoin="round"
         />
       </Svg>
-      {step && <Text accessible={false} style={styles.stepLabel}>{step}</Text>}
+      {step && (
+        <Text accessible={false} style={[styles.stepLabel, isFocused && styles.stepLabelFocused]}>
+          {step}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -347,6 +358,11 @@ export type PurePlayerProps = BackNavigation & PlaybackOptions & {
    * Defaults to true. Pass false to hide the blue line.
    */
   showPosterAccentBar?: boolean;
+  /**
+   * Whether to hide the on-screen back button (e.g. on TV where remote Back key is used).
+   * Defaults to Platform.isTV.
+   */
+  hideBackButton?: boolean;
 };
 
 export function PurePlayer({
@@ -359,6 +375,7 @@ function PlayerSession({
   source, onEvent, onSaveProgress, controls = true, autoRotate = false, initialOrientation, lockedOrientation,
   onExit, onBack, onClose, backRoute, navigate, onNext, onPrev, skipIntro, timedActions,
   ref, initialPosition, autoPlay, preferredTracks, onTracksChanged, title, subtitle, pauseMetadata, poster, showPosterAccentBar = true,
+  hideBackButton = Platform.isTV,
 }: PurePlayerProps) {
   const [startedSourceId, setStartedSourceId] = useState<number | null>(null);
   const hasStarted = startedSourceId === source.id;
@@ -460,7 +477,7 @@ function PlayerSession({
       zoom.stop();
     };
   }, [isPosterLoading, gtaPulseAnim, gtaZoomAnim]);
-  const seekDisabled = duration === null || player.state === 'error';
+  const seekDisabled = player.state === 'error';
   const hasPauseMetadata = !!(pauseMetadata?.name || pauseMetadata?.detailLine || pauseMetadata?.description || pauseMetadata?.image !== undefined);
   const canShowPauseDetails = controls && hasPauseMetadata && !player.playRequested && !player.isPlaying &&
     !player.ended && !player.error && !trackSettings && !cast.casting;
@@ -520,6 +537,17 @@ function PlayerSession({
 
   useTVEventHandler(({ eventType }) => {
     if (!Platform.isTV || eventType === 'focus' || eventType === 'blur') return;
+    if (eventType === 'up' || eventType === 'down') {
+      if (hasPauseMetadata) {
+        if (showPauseDetails) {
+          dismissPauseDetails();
+        } else {
+          if (player.isPlaying) player.pause();
+          setPauseDetailsVisible(true);
+        }
+        return;
+      }
+    }
     if (showPauseDetails) {
       dismissPauseDetails();
     } else {
@@ -725,11 +753,13 @@ function PlayerSession({
             ]}
           />
           {/* Top Bar with Back Button */}
-          <View pointerEvents="box-none" style={[styles.top, {
-            top: insets.top + edge, left: insets.left + edge, right: insets.right + edge,
-          }]}>
-            <IconButton icon="backArrow" label="Back" compact onPress={handleExplicitBack} />
-          </View>
+          {!hideBackButton && (
+            <View pointerEvents="box-none" style={[styles.top, {
+              top: insets.top + edge, left: insets.left + edge, right: insets.right + edge,
+            }]}>
+              <IconButton icon="backArrow" label="Back" compact onPress={handleExplicitBack} />
+            </View>
+          )}
           {/* Bottom Content (Movie Info) aligned with exact same left padding as back arrow */}
           <View
             pointerEvents="none"
@@ -823,7 +853,9 @@ function PlayerSession({
               <View pointerEvents="box-none" style={[styles.top, {
                 top: insets.top + edge, left: insets.left + edge, right: insets.right + edge,
               }]}>
-                <IconButton icon="backArrow" label="Back" compact onPress={handleExplicitBack} />
+                {!hideBackButton && (
+                  <IconButton icon="backArrow" label="Back" compact onPress={handleExplicitBack} />
+                )}
                 {(!!title || !!subtitle) && (
                   <View style={styles.headerCopy}>
                     {!!title && <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>{title}</Text>}
@@ -1034,8 +1066,36 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent', alignItems: 'center', justifyContent: 'center',
   },
   compactIcon: { width: 44, height: 44, borderRadius: 22 },
-  primaryIcon: { width: 68, height: 68, borderRadius: 34 },
+  primaryIcon: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    borderColor: 'transparent',
+  },
+  primaryFocused: {
+    backgroundColor: colors.focus,
+    borderColor: '#FFFFFF',
+    transform: [{ scale: 1.15 }],
+    shadowColor: colors.focus,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.85,
+    shadowRadius: 16,
+    elevation: 12,
+  },
+  controlFocused: {
+    backgroundColor: colors.focus,
+    borderColor: '#FFFFFF',
+    transform: [{ scale: 1.10 }],
+    shadowColor: colors.focus,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.75,
+    shadowRadius: 12,
+    elevation: 8,
+  },
   stepLabel: { color: colors.text, fontSize: 12, fontFamily: fonts.bold, textShadowColor: '#000', textShadowRadius: 4 },
+  stepLabelFocused: { color: '#000000', textShadowColor: 'transparent' },
   button: {
     minHeight: Platform.isTV ? 54 : 48,
     justifyContent: 'center',

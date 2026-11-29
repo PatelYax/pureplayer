@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/immutability, react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
+import { useVideoPlayer, type AudioTrack, type SubtitleTrack } from 'expo-video';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
-import { useVideoPlayer, type AudioTrack, type SubtitleTrack } from 'expo-video';
 import { getTrackDuplicateInfo } from './TrackSettings';
 
 export type PlayerSource = {
@@ -120,27 +120,27 @@ function matchesLanguage(track: AudioTrack | SubtitleTrack, targetLang?: string 
 
   // Common language alias matches
   if ((target === 'hin' || target === 'hi' || target === 'hindi') &&
-      (trackLang === 'hi' || trackLang === 'hin' || trackLabel.includes('hindi') || trackName.includes('hindi'))) {
+    (trackLang === 'hi' || trackLang === 'hin' || trackLabel.includes('hindi') || trackName.includes('hindi'))) {
     return true;
   }
   if ((target === 'eng' || target === 'en' || target === 'english') &&
-      (trackLang === 'en' || trackLang === 'eng' || trackLabel.includes('english') || trackName.includes('english'))) {
+    (trackLang === 'en' || trackLang === 'eng' || trackLabel.includes('english') || trackName.includes('english'))) {
     return true;
   }
   if ((target === 'jpn' || target === 'ja' || target === 'japanese') &&
-      (trackLang === 'ja' || trackLang === 'jpn' || trackLabel.includes('japanese') || trackName.includes('japanese'))) {
+    (trackLang === 'ja' || trackLang === 'jpn' || trackLabel.includes('japanese') || trackName.includes('japanese'))) {
     return true;
   }
   if ((target === 'spa' || target === 'es' || target === 'spanish') &&
-      (trackLang === 'es' || trackLang === 'spa' || trackLabel.includes('spanish') || trackName.includes('spanish'))) {
+    (trackLang === 'es' || trackLang === 'spa' || trackLabel.includes('spanish') || trackName.includes('spanish'))) {
     return true;
   }
   if ((target === 'tam' || target === 'ta' || target === 'tamil') &&
-      (trackLang === 'ta' || trackLang === 'tam' || trackLabel.includes('tamil') || trackName.includes('tamil'))) {
+    (trackLang === 'ta' || trackLang === 'tam' || trackLabel.includes('tamil') || trackName.includes('tamil'))) {
     return true;
   }
   if ((target === 'tel' || target === 'te' || target === 'telugu') &&
-      (trackLang === 'te' || trackLang === 'tel' || trackLabel.includes('telugu') || trackName.includes('telugu'))) {
+    (trackLang === 'te' || trackLang === 'tel' || trackLabel.includes('telugu') || trackName.includes('telugu'))) {
     return true;
   }
 
@@ -274,7 +274,7 @@ export function usePurePlayer(
 
     function updateSize(size?: VideoSize) {
       if (!size || size.width <= 0 || size.height <= 0 ||
-          (size.width === lastSize?.width && size.height === lastSize.height)) return;
+        (size.width === lastSize?.width && size.height === lastSize.height)) return;
       lastSize = size;
       setVideoSize(size);
       notify({ type: 'videoSizeChanged', ...size });
@@ -306,6 +306,14 @@ export function usePurePlayer(
         if (status === 'readyToPlay' && !ready) {
           ready = true;
           notify({ type: 'ready' });
+        }
+        // Continually inspect engine.duration if not yet resolved by sourceLoad
+        if (loadedDuration === null && Number.isFinite(engine.duration) && engine.duration > 0) {
+          const seconds = engine.duration;
+          loadedDuration = seconds;
+          latestDurationRef.current = seconds;
+          setDuration(seconds);
+          notify({ type: 'durationChanged', duration: seconds });
         }
       }),
       engine.addListener('playingChange', ({ isPlaying: playing }) => {
@@ -366,7 +374,7 @@ export function usePurePlayer(
             ? parseInt(options.preferredTracks.quality.replace(/[^0-9]/g, ''), 10)
             : options.preferredTracks.quality;
           if (parsed && !isNaN(parsed) && engine.purePlayerSetVideoQuality) {
-            engine.purePlayerSetVideoQuality(parsed).catch(() => {});
+            engine.purePlayerSetVideoQuality(parsed).catch(() => { });
           }
         }
 
@@ -411,6 +419,13 @@ export function usePurePlayer(
         notify({ type: 'playbackRateChanged', playbackRate: rate });
       }),
       engine.addListener('timeUpdate', ({ currentTime, bufferedPosition }) => {
+        if (loadedDuration === null && Number.isFinite(engine.duration) && engine.duration > 0) {
+          const seconds = engine.duration;
+          loadedDuration = seconds;
+          latestDurationRef.current = seconds;
+          setDuration(seconds);
+          notify({ type: 'durationChanged', duration: seconds });
+        }
         if (Number.isFinite(currentTime)) {
           latestPositionRef.current = currentTime;
         }
@@ -456,11 +471,24 @@ export function usePurePlayer(
       console.warn('PurePlayer seek position must be finite.');
       return;
     }
-    if (duration === null) return;
-    const target = Math.max(0, Math.min(seconds, duration));
-    if (target < duration) setEnded(false);
+    const currentDur =
+      duration ??
+      latestDurationRef.current ??
+      (Number.isFinite(engine.duration) && engine.duration > 0 ? engine.duration : null);
+    const target =
+      currentDur !== null && currentDur > 0
+        ? Math.max(0, Math.min(seconds, currentDur))
+        : Math.max(0, seconds);
+    if (currentDur !== null && currentDur > 0 && target < currentDur) setEnded(false);
     latestPositionRef.current = target;
-    engine.currentTime = target;
+    setPosition(target);
+    try {
+      engine.currentTime = target;
+    } catch {
+      try {
+        engine.seekBy(target - engine.currentTime);
+      } catch { }
+    }
     onEvent?.({ sourceId: source.id, type: 'seekStarted', position: target });
   }
 
@@ -554,7 +582,13 @@ export function usePurePlayer(
       engine.playbackRate = Math.min(16, Math.max(0.1, rate));
     },
     seekTo,
-    seekBy: (seconds) => seekTo(engine.currentTime + seconds),
+    seekBy: (seconds) => {
+      if (!Number.isFinite(seconds)) return;
+      const basePos = Number.isFinite(latestPositionRef.current) && latestPositionRef.current > 0
+        ? latestPositionRef.current
+        : (Number.isFinite(engine.currentTime) ? engine.currentTime : 0);
+      seekTo(basePos + seconds);
+    },
     getPlaybackSnapshot,
   };
 
