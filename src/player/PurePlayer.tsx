@@ -58,10 +58,20 @@ export function SkipTimedButton({
   const [fadeAnim] = useState(() => new Animated.Value(0));
   const [progressAnim] = useState(() => new Animated.Value(0));
   const dismissedRef = useRef(false);
+  const skipBtnRef = useRef<any>(null);
 
   const onDismissEvent = useEffectEvent(() => {
     onDismiss();
   });
+
+  useEffect(() => {
+    if (Platform.isTV && preferredFocus) {
+      const focusTimer = setTimeout(() => {
+        skipBtnRef.current?.requestTVFocus?.();
+      }, 80);
+      return () => clearTimeout(focusTimer);
+    }
+  }, [preferredFocus]);
 
   useEffect(() => {
     // 1. Smooth 250ms fade-in on mount
@@ -72,10 +82,10 @@ export function SkipTimedButton({
       useNativeDriver: false,
     }).start();
 
-    // 2. Continuous 5-second progress fill (0% to 100%)
+    // 2. Continuous 10-second progress fill (0% to 100%)
     const progressAnimation = Animated.timing(progressAnim, {
       toValue: 1,
-      duration: 5000,
+      duration: 10000,
       easing: Easing.linear,
       useNativeDriver: false,
     });
@@ -142,6 +152,7 @@ export function SkipTimedButton({
       </View>
 
       <Pressable
+        ref={skipBtnRef}
         accessibilityRole="button"
         hasTVPreferredFocus={Platform.isTV && preferredFocus}
         onPress={handlePress}
@@ -848,10 +859,10 @@ function PlayerSession({
           )}
           {Platform.isTV && !showControls && !showPauseDetails && (
             <Pressable
-              style={showAction ? styles.tvShowControlsTarget : StyleSheet.absoluteFill}
+              style={(showAction || showIntroProp) ? styles.tvShowControlsTarget : StyleSheet.absoluteFill}
               accessibilityRole="button"
               accessibilityLabel="Show playback controls"
-              hasTVPreferredFocus={!showAction}
+              hasTVPreferredFocus={!(showAction || showIntroProp)}
               onPress={toggleControls}
             />
           )}
@@ -983,6 +994,7 @@ function PlayerSession({
           {!cast.casting && (showAction || showIntroProp) && activeSegmentId !== null && (
             <View style={[styles.intro, {
               right: insets.right + edge, bottom: insets.bottom + edge + (showControls ? 62 : 0),
+              zIndex: 25, elevation: 12,
             }]}>
               {showAction ? (
                 <SkipTimedButton
