@@ -2,7 +2,7 @@
 import { useVideoPlayer, type AudioTrack, type SubtitleTrack } from 'expo-video';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
-import { getTrackDuplicateInfo } from './TrackSettings';
+import { getTrackDuplicateInfo, normalizeLanguageName } from './TrackSettings';
 import { checkAndRepairVideoAsync } from './useMkvSeekFixer';
 
 export type PlayerSource = {
@@ -114,6 +114,11 @@ function matchesLanguage(track: AudioTrack | SubtitleTrack, targetLang?: string 
   const trackLabel = (track.label ?? '').trim().toLowerCase();
   const trackName = ((track as any).name ?? '').trim().toLowerCase();
 
+  // Resolved language name match (e.g. saved 'Malayalam' vs track language 'mal')
+  const resolvedTarget = normalizeLanguageName(targetLang)?.toLowerCase();
+  const resolvedTrack = normalizeLanguageName(track.language ?? undefined)?.toLowerCase();
+  if (resolvedTarget && resolvedTrack && resolvedTarget === resolvedTrack) return true;
+
   // Explicit name/label matches
   if (trackName && (trackName === target || trackName.includes(target) || target.includes(trackName))) {
     return true;
@@ -165,6 +170,22 @@ const playbackStates = {
   error: 'error',
 } as const;
 
+// expo-video's Android default keeps only 20 s ahead and resumes after 2 s, so HLS stalls briefly on
+// every slow segment fetch. Buffer further ahead (ExoPlayer's own default is 50 s) and refill more
+// before resuming. The byte cap stays automatic, so 4K streams cannot exhaust TV memory.
+const TV_BUFFER_OPTIONS = {
+  preferredForwardBufferDuration: 50,
+  minBufferForPlayback: 3,
+  maxBufferBytes: 0,
+  prioritizeTimeOverSizeThreshold: false,
+};
+const MOBILE_BUFFER_OPTIONS = {
+  preferredForwardBufferDuration: 30,
+  minBufferForPlayback: 2,
+  maxBufferBytes: 0,
+  prioritizeTimeOverSizeThreshold: false,
+};
+
 // Mount a new player for each source ID so events from an old source cannot be relabeled.
 export function usePurePlayer(
   source: PlayerSource,
@@ -172,7 +193,9 @@ export function usePurePlayer(
   options?: PlaybackOptions,
 ) {
   const engine: ReturnType<typeof useVideoPlayer> & AndroidQualityMethods = useVideoPlayer(null, (player) => {
-    player.timeUpdateEventInterval = 0.25;
+    // Each tick re-renders the player; TV CPUs are weak, so tick half as often there.
+    player.timeUpdateEventInterval = Platform.isTV ? 0.5 : 0.25;
+    player.bufferOptions = Platform.isTV ? TV_BUFFER_OPTIONS : MOBILE_BUFFER_OPTIONS;
   });
   const [state, setState] = useState<PlaybackState>('idle');
   const [isPlaying, setIsPlaying] = useState(false);

@@ -64,7 +64,20 @@ try {
   // Fallback if Intl.DisplayNames is not supported
 }
 
-function normalizeLanguageName(codeOrName: string | undefined): string | null {
+// Hermes may not ship Intl.DisplayNames, so common ISO 639-1/639-2 codes are resolved locally.
+const LANGUAGE_CODES: Record<string, string> = {
+  hi: 'Hindi', hin: 'Hindi', en: 'English', eng: 'English', ta: 'Tamil', tam: 'Tamil',
+  te: 'Telugu', tel: 'Telugu', ml: 'Malayalam', mal: 'Malayalam', kn: 'Kannada', kan: 'Kannada',
+  bn: 'Bengali', ben: 'Bengali', mr: 'Marathi', mar: 'Marathi', gu: 'Gujarati', guj: 'Gujarati',
+  pa: 'Punjabi', pan: 'Punjabi', ur: 'Urdu', urd: 'Urdu', ja: 'Japanese', jpn: 'Japanese',
+  ko: 'Korean', kor: 'Korean', zh: 'Chinese', zho: 'Chinese', chi: 'Chinese', es: 'Spanish',
+  spa: 'Spanish', fr: 'French', fra: 'French', fre: 'French', de: 'German', deu: 'German',
+  ger: 'German', it: 'Italian', ita: 'Italian', pt: 'Portuguese', por: 'Portuguese',
+  ru: 'Russian', rus: 'Russian', ar: 'Arabic', ara: 'Arabic', tr: 'Turkish', tur: 'Turkish',
+  th: 'Thai', tha: 'Thai', id: 'Indonesian', ind: 'Indonesian', vi: 'Vietnamese', vie: 'Vietnamese',
+};
+
+export function normalizeLanguageName(codeOrName: string | undefined): string | null {
   if (!codeOrName) return null;
   const trimmed = String(codeOrName).trim();
   const lower = trimmed.toLowerCase();
@@ -82,6 +95,11 @@ function normalizeLanguageName(codeOrName: string | undefined): string | null {
   }
 
   // If it's a 2 or 3 letter ISO code (e.g. 'en', 'es', 'ta', 'hin', 'fra') or 'en-US'
+  if (/^[a-z]{2,3}([-_][a-z0-9]+)?$/i.test(trimmed)) {
+    const known = LANGUAGE_CODES[lower.split(/[-_]/)[0]];
+    if (known) return known;
+  }
+
   if (/^[a-z]{2,3}(-[a-z0-9]+)?$/i.test(trimmed) && languageNames) {
     try {
       const resolved = languageNames.of(trimmed);
@@ -101,23 +119,43 @@ function normalizeLanguageName(codeOrName: string | undefined): string | null {
   return trimmed;
 }
 
-export function getTrackBaseLanguage(track: AudioTrack | SubtitleTrack | null | undefined): string {
-  if (!track) return '';
-  const candidateName = normalizeLanguageName((track as any).name);
-  const candidateLabel = normalizeLanguageName((track as any).label);
-  const candidateLang = normalizeLanguageName(track.language);
-  const candidateId = normalizeLanguageName((track as any).id);
+type MediaTrack = AudioTrack | SubtitleTrack;
 
+/** Spoken/written language from the track's language tag (e.g. `hin` -> `Hindi`). */
+function getTrackLanguage(track: MediaTrack): string | null {
+  return normalizeLanguageName(track.language);
+}
+
+/** Track title from the container, e.g. MKV `Dolby Digital Plus 5.1`. */
+function getTrackTitle(track: MediaTrack): string | null {
+  return normalizeLanguageName((track as any).name) || normalizeLanguageName(track.label);
+}
+
+/**
+ * Language first so persisted preferences store `Hindi`, not a codec title like
+ * `Dolby Digital Plus 5.1` that every language track can share.
+ */
+export function getTrackBaseLanguage(track: MediaTrack | null | undefined): string {
+  if (!track) return '';
   return (
-    candidateName ||
-    candidateLabel ||
-    candidateLang ||
-    candidateId ||
+    getTrackLanguage(track) ||
+    getTrackTitle(track) ||
+    normalizeLanguageName((track as any).id) ||
     track.language ||
     (track as any).name ||
     track.label ||
     ''
   );
+}
+
+/** VLC-style label: `Dolby Digital Plus 5.1 - [Hindi]`, or just the language/title when only one exists. */
+function getTrackDisplayName(track: MediaTrack): string {
+  const language = getTrackLanguage(track);
+  const title = getTrackTitle(track);
+  if (language && title) {
+    return title.toLowerCase().includes(language.toLowerCase()) ? title : `${title} - [${language}]`;
+  }
+  return language || title || '';
 }
 
 export function getTrackDuplicateInfo(
@@ -140,20 +178,21 @@ export function getTrackLabel(
   allTracks: (AudioTrack | SubtitleTrack)[],
   fallbackPrefix: string,
 ): string {
-  const { baseLanguage, duplicateIndex, totalDuplicates } = getTrackDuplicateInfo(track, allTracks);
+  const displayName = getTrackDisplayName(track);
 
-  if (!baseLanguage) {
+  if (!displayName) {
     if (fallbackPrefix === 'Audio' && allTracks.length === 1) {
       return 'Default Audio';
     }
     return `${fallbackPrefix} ${index + 1}`;
   }
 
-  if (totalDuplicates > 1) {
-    return `${baseLanguage} (${duplicateIndex})`;
+  const sameName = allTracks.filter((t) => getTrackDisplayName(t) === displayName);
+  if (sameName.length > 1) {
+    return `${displayName} (${Math.max(1, sameName.indexOf(track) + 1)})`;
   }
 
-  return baseLanguage;
+  return displayName;
 }
 
 export function TrackSettings({
