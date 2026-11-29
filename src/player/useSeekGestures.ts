@@ -67,7 +67,7 @@ export function useSeekGestures(position: number, duration: number | null, seekT
       let heldSeconds = 0;
       const interval = setInterval(() => {
         heldSeconds += holdTickMs / 1000;
-        const speed = Math.min(120, 16 + heldSeconds * 32);
+        const speed = Math.min(240, 16 + heldSeconds * 32);
         queue(direction, speed * holdTickMs / 1000);
       }, holdTickMs);
       hold.current = { direction, interval };
