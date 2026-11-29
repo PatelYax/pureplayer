@@ -374,7 +374,7 @@ export function PurePlayer({
 function PlayerSession({
   source, onEvent, onSaveProgress, controls = true, autoRotate = false, initialOrientation, lockedOrientation,
   onExit, onBack, onClose, backRoute, navigate, onNext, onPrev, skipIntro, timedActions,
-  ref, initialPosition, autoPlay, preferredTracks, onTracksChanged, title, subtitle, pauseMetadata, poster, showPosterAccentBar = true,
+  ref, initialPosition, autoPlay, preferredTracks, onTracksChanged, autoFixSeekIndex, autoFixMkvWebm, title, subtitle, pauseMetadata, poster, showPosterAccentBar = true,
   hideBackButton = Platform.isTV,
 }: PurePlayerProps) {
   const [startedSourceId, setStartedSourceId] = useState<number | null>(null);
@@ -393,7 +393,7 @@ function PlayerSession({
         reason: event.ended ? 'ended' : (event.reason as SaveProgressReason) || 'pause',
       });
     }
-  }, { initialPosition, autoPlay, preferredTracks, onTracksChanged });
+  }, { initialPosition, autoPlay, preferredTracks, onTracksChanged, autoFixSeekIndex, autoFixMkvWebm });
   const screen = Dimensions.get('screen');
   const cast = usePlaybackCast(
     controls && Platform.OS === 'android' && !Platform.isTV && Math.min(screen.width, screen.height) < 600 &&

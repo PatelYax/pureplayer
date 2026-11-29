@@ -3,6 +3,7 @@ import { useVideoPlayer, type AudioTrack, type SubtitleTrack } from 'expo-video'
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import { getTrackDuplicateInfo } from './TrackSettings';
+import { checkAndRepairVideoAsync } from './useMkvSeekFixer';
 
 export type PlayerSource = {
   id: number;
@@ -36,6 +37,16 @@ export type PlaybackOptions = {
   initialPosition?: number;
   autoPlay?: boolean;
   preferredTracks?: PreferredTracks;
+  /**
+   * Automatically inspects and patches unseekable MKV / WebM local or downloaded
+   * files in-place before playback so dragging the timeline works smoothly.
+   * Defaults to false.
+   */
+  autoFixSeekIndex?: boolean;
+  /**
+   * Alias for autoFixSeekIndex.
+   */
+  autoFixMkvWebm?: boolean;
   onTracksChanged?: (selected: {
     audioLanguage?: string;
     audioDuplicateIndex?: number;
@@ -455,7 +466,26 @@ export function usePurePlayer(
 
     notify({ type: 'loadStart' });
     setState('loading');
-    engine.replaceAsync({ uri, contentType: format ?? 'auto', headers: source.headers }).then(() => {
+
+    const shouldAutoFix = options?.autoFixSeekIndex || options?.autoFixMkvWebm;
+    const prepareSource = async () => {
+      let targetUri = uri;
+      if (shouldAutoFix && !/^https?:\/\//i.test(uri)) {
+        try {
+          const res = await checkAndRepairVideoAsync(uri, { replaceFile: true, autoFix: true });
+          if (res.wasFixed && res.uri) {
+            targetUri = res.uri;
+          }
+        } catch { }
+      }
+      return targetUri;
+    };
+
+    prepareSource().then((finalUri) => {
+      if (!active) return;
+      return engine.replaceAsync({ uri: finalUri, contentType: format ?? 'auto', headers: source.headers });
+    }).then(() => {
+      if (!active) return;
       replaced = true;
       startPlayback();
     }).catch(reportError);

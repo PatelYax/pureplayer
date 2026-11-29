@@ -6,6 +6,7 @@ import { NavigationBar } from 'expo-navigation-bar';
 import { SpaceGrotesk_400Regular, SpaceGrotesk_700Bold, useFonts } from '@expo-google-fonts/space-grotesk';
 import { PlayerButton, PurePlayer, type PurePlayerProps } from './player/PurePlayer';
 import { parseVideoUrl } from './player/parseVideoUrl';
+import { useMkvSeekFixer, MkvRepairModal } from './player/useMkvSeekFixer';
 import type { PlayerSource } from './player/usePurePlayer';
 import { colors, fonts } from './theme';
 
@@ -45,6 +46,13 @@ function Home() {
   const [error, setError] = useState('');
   const [picking, setPicking] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  const {
+    inspectAndPrepare,
+    dialogState,
+    confirmRepair,
+    skipRepair,
+    toggleReplaceFile,
+  } = useMkvSeekFixer();
 
   function openUrl() {
     if (picking) return;
@@ -63,7 +71,10 @@ function Home() {
     try {
       const result = await getDocumentAsync({ type: 'video/*', copyToCacheDirectory: false });
       if (!result.canceled) {
-        setSource({ id: ++nextId.current, uri: result.assets[0].uri });
+        const pickedUri = result.assets[0].uri;
+        inspectAndPrepare(pickedUri, (finalUri) => {
+          setSource({ id: ++nextId.current, uri: finalUri });
+        });
       }
     } catch {
       setError('Could not open the file picker. This device may not provide one.');
@@ -77,63 +88,69 @@ function Home() {
       <View style={styles.screen}>
         <StatusBar hidden={!Platform.isTV} />
         {!Platform.isTV && <NavigationBar hidden />}
-        <PurePlayer source={source} autoRotate onExit={() => setSource(null)} {...demoMetadata} />
+        <PurePlayer source={source} autoRotate onExit={() => setSource(null)} {...demoMetadata} autoFixSeekIndex={true} />
       </View>
     );
   }
 
   return (
     <SafeAreaView style={styles.screen}>
-    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.home}>
-      <View style={styles.content}>
-        <View style={styles.header}>
-          <Text style={styles.brand}>Pure<Text style={styles.blue}>Player</Text></Text>
-        </View>
-        <View style={[styles.hero, wide && styles.heroWide]}>
-          {wide && (
-            <View pointerEvents="none" style={styles.heroArt}>
-              <View style={styles.artHalo}>
-                <View style={styles.artTile}><View style={styles.playMark} /></View>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.home}>
+        <View style={styles.content}>
+          <View style={styles.header}>
+            <Text style={styles.brand}>Pure<Text style={styles.blue}>Player</Text></Text>
+          </View>
+          <View style={[styles.hero, wide && styles.heroWide]}>
+            {wide && (
+              <View pointerEvents="none" style={styles.heroArt}>
+                <View style={styles.artHalo}>
+                  <View style={styles.artTile}><View style={styles.playMark} /></View>
+                </View>
               </View>
+            )}
+            <View style={[styles.heroCopy, wide && styles.heroCopyWide]}>
+              <Text style={[styles.title, wide && styles.titleWide]} accessibilityRole="header">
+                Your video.<Text style={styles.blue}> On any screen.</Text>
+              </Text>
+              <Text style={styles.description}>Stream from a direct video link, or play a file from your device.</Text>
             </View>
-          )}
-          <View style={[styles.heroCopy, wide && styles.heroCopyWide]}>
-            <Text style={[styles.title, wide && styles.titleWide]} accessibilityRole="header">
-              Your video.<Text style={styles.blue}> On any screen.</Text>
-            </Text>
-            <Text style={styles.description}>Stream from a direct video link, or play a file from your device.</Text>
+          </View>
+          <View style={[styles.actions, wide && styles.actionsWide]}>
+            <View style={[styles.card, wide && styles.streamCard]}>
+              <Text accessibilityRole="header" style={styles.cardTitle}>Stream a video</Text>
+              <Text style={styles.description}>Use an HTTPS or HTTP video link. HTTPS is recommended.</Text>
+              <TextInput
+                accessibilityLabel="Video URL (HTTP or HTTPS)"
+                style={[styles.input, inputFocused && styles.inputFocused]}
+                value={url}
+                onChangeText={setUrl}
+                onFocus={() => setInputFocused(true)}
+                onBlur={() => setInputFocused(false)}
+                placeholder="https://example.com/video.mp4"
+                placeholderTextColor={colors.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                returnKeyType="go"
+                onSubmitEditing={openUrl}
+              />
+              <PlayerButton label="Play URL" onPress={openUrl} disabled={picking} preferredFocus />
+              {error !== '' && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+            </View>
+            <View style={[styles.card, wide && styles.fileCardWide]}>
+              <Text accessibilityRole="header" style={styles.cardTitle}>Downloaded videos</Text>
+              <Text style={styles.description}>Choose a video saved on this device.</Text>
+              <PlayerButton label={picking ? 'Opening files...' : 'Open downloaded video'} onPress={pickVideo} disabled={picking} secondary />
+            </View>
           </View>
         </View>
-        <View style={[styles.actions, wide && styles.actionsWide]}>
-          <View style={[styles.card, wide && styles.streamCard]}>
-            <Text accessibilityRole="header" style={styles.cardTitle}>Stream a video</Text>
-            <Text style={styles.description}>Use an HTTPS or HTTP video link. HTTPS is recommended.</Text>
-            <TextInput
-              accessibilityLabel="Video URL (HTTP or HTTPS)"
-              style={[styles.input, inputFocused && styles.inputFocused]}
-              value={url}
-              onChangeText={setUrl}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
-              placeholder="https://example.com/video.mp4"
-              placeholderTextColor={colors.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              returnKeyType="go"
-              onSubmitEditing={openUrl}
-            />
-            <PlayerButton label="Play URL" onPress={openUrl} disabled={picking} preferredFocus />
-            {error !== '' && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-          </View>
-          <View style={[styles.card, wide && styles.fileCardWide]}>
-            <Text accessibilityRole="header" style={styles.cardTitle}>Downloaded videos</Text>
-            <Text style={styles.description}>Choose a video saved on this device.</Text>
-            <PlayerButton label={picking ? 'Opening files...' : 'Open downloaded video'} onPress={pickVideo} disabled={picking} secondary />
-          </View>
-        </View>
-      </View>
-    </ScrollView>
+      </ScrollView>
+      <MkvRepairModal
+        dialogState={dialogState}
+        onConfirm={confirmRepair}
+        onSkip={skipRepair}
+        onToggleReplaceFile={toggleReplaceFile}
+      />
     </SafeAreaView>
   );
 }

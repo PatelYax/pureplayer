@@ -16,6 +16,7 @@ src\
     PauseDetails.tsx
     TrackSettings.tsx
     usePurePlayer.ts
+    useMkvSeekFixer.tsx
     usePlaybackOrientation.ts
     usePlaybackBrightness.ts
     usePlaybackCast.ts
@@ -57,7 +58,7 @@ If the host manages `android` manually, apply equivalent native settings there a
 
 To offer **Auto** and manual resolutions from the same HLS or DASH manifest:
 
-1. Copy [patch-expo-video.cjs](./scripts/patch-expo-video.cjs) into `scripts\` and [PurePlayerVideoQuality.kt](./scripts/android-video-quality/PurePlayerVideoQuality.kt) into `scripts\android-video-quality\`.
+1. Copy [patch-expo-video.cjs](./scripts/patch-expo-video.cjs) into `scripts\` and [PurePlayerVideoQuality.kt](./scripts/android-video-quality/PurePlayerVideoQuality.kt) along with [PurePlayerMkvFixer.kt](./scripts/android-video-quality/PurePlayerMkvFixer.kt) into `scripts\android-video-quality\`.
 2. Pin `expo-video` to `58.0.14` in the host's `package.json`. The patch checks this version; review it before upgrading.
 3. Add `node scripts/patch-expo-video.cjs` to the host's `postinstall` script, preserving any existing steps. Merge `"expo-video"` into `expo.autolinking.android.buildFromSource` in `package.json` so Android compiles the patched source instead of using Expo's prebuilt library.
 4. Install dependencies, run the patch directly if install scripts are disabled (`node .\scripts\patch-expo-video.cjs`), and rebuild and reinstall the Android app. Expo Go and a Metro restart cannot add the native methods.
@@ -108,6 +109,7 @@ export function PlaybackScreen({ source, goBack }: Props) {
 | `source` | `PlayerSource` | `{ id: number; uri: string; format?: 'auto' \| 'hls' \| 'dash' }`. Format defaults to `'auto'`. |
 | `initialPosition` | `number` | Saved position in seconds, default `0`. Read when loading the source. A positive position is applied before autoplay if it is less than the known duration. |
 | `autoPlay` | `boolean` | Defaults to `true`. Pass `false` to load and apply any saved position without starting playback. Read when loading the source. |
+| `autoFixSeekIndex` | `boolean` | Defaults to `false`. When `true`, automatically checks and patches unseekable local/downloaded MKV and WebM files in-place before playback so timeline seeking works smoothly without resetting to 0. (Alias: `autoFixMkvWebm`). |
 | `ref` | `React.Ref<PlayerControls>` | Imperative controls for the same player instance, including while the built-in controls are visible. |
 | `onEvent` | `(event: PlayerEvent) => void` | Receives playback events even with built-in controls off. |
 | `controls` | `boolean` | Defaults to `true`. `false` hides built-in playback UI and gestures; the Android Back exit flow still runs. This prop does not expose playback methods. |
@@ -336,6 +338,227 @@ onTracksChanged({
 Use this callback to:
 1. **Global App Preferences (Netflix-style):** Save the preferred audio and subtitle languages in your app settings (e.g., AsyncStorage or SQLite) so all future movies and episodes automatically default to the user's preferred language.
 2. **Per-Title Continue Watching:** Store the chosen audio, subtitle, and quality settings directly on the watch history record so resuming a specific title restores the exact tracks the user had selected.
+
+## MKV & WebM Seek Index Repair (useVideoSeekFixer & autoFixSeekIndex)
+
+In standard Android players (ExoPlayer, Google Photos, Just Player), downloaded `.mkv` and `.webm` files frequently fail to seek (snapping back to `0:00:00`) because online rippers and downloaders leave the Matroska seek table (`Cues`) unlinked or buried behind chained `SeekHead` elements.
+
+PurePlayer provides a native in-place repair engine that inspects the EBML container and updates the primary `SeekHead` pointer in under 5 milliseconds without re-encoding or duplicating the file.
+
+### Option 1: Automatic Fix in `<PurePlayer />` Prop
+
+Pass `autoFixSeekIndex` (or `autoFixMkvWebm`) to automatically inspect and patch local/downloaded MKV and WebM files in-place before playback begins:
+
+```tsx
+<PurePlayer
+  source={{ id: 1, uri: downloadedUri }}
+  autoFixSeekIndex
+/>
+```
+
+When enabled, any local file with unlinked Cues is patched in milliseconds directly before playback, making the timeline scrubber fully interactive.
+
+### Option 2: Using `useVideoSeekFixer` Hook Manually in Another App
+
+If you want **full manual control** without automatic fixing (for example, to inspect the file first, show your own custom alert/modal, ask the user whether to overwrite or create a copy, and display a progress spinner), use `useVideoSeekFixer`:
+
+#### A. Manual Check & Manual Trigger (Custom UI)
+
+```tsx
+import { useState } from 'react';
+import { View, Text, Button, ActivityIndicator } from 'react-native';
+import { useVideoSeekFixer } from './player/useMkvSeekFixer';
+
+export function ManualRepairScreen({ fileUri }: { fileUri: string }) {
+  const { fixVideo, status, isLoading, error, wasFixed } = useVideoSeekFixer();
+  const [needsFix, setNeedsFix] = useState(false);
+  const [videoFormat, setVideoFormat] = useState<string | null>(null);
+
+  // 1. Manually check if seek index is broken (autoFix: false)
+  const handleCheckFile = async () => {
+    const res = await fixVideo(fileUri, { autoFix: false });
+    if (!res.isSeekable) {
+      setNeedsFix(true);
+      setVideoFormat(res.format?.toUpperCase() ?? 'MKV');
+    } else {
+      setNeedsFix(false);
+      // Already seekable - proceed to play directly
+      playVideo(res.uri);
+    }
+  };
+
+  // 2. User manually triggers the repair
+  const handleManualRepair = async (replaceInPlace: boolean) => {
+    const res = await fixVideo(fileUri, {
+      replaceFile: replaceInPlace, // true = overwrite in-place (5ms); false = create [file]_fixed.mkv
+      autoFix: true,               // execute repair
+    });
+
+    if (res.isSeekable) {
+      setNeedsFix(false);
+      playVideo(res.uri); // Play the fixed file!
+    }
+  };
+
+  return (
+    <View style={{ padding: 20 }}>
+      <Button title="Inspect Video" onPress={handleCheckFile} disabled={isLoading} />
+
+      {/* Loading state indicator */}
+      {isLoading && (
+        <View style={{ marginTop: 12 }}>
+          <ActivityIndicator size="small" color="#3B82F6" />
+          <Text>{status === 'checking' ? 'Inspecting EBML header...' : 'Patching Cues index...'}</Text>
+        </View>
+      )}
+
+      {/* Manual user prompt when unseekable */}
+      {needsFix && (
+        <View style={{ marginTop: 16, backgroundColor: '#1A233A', padding: 16, borderRadius: 12 }}>
+          <Text style={{ color: '#FFB84D', fontWeight: 'bold' }}>
+            ⚠️ Unseekable {videoFormat} Detected
+          </Text>
+          <Text style={{ color: '#E2E8F0', marginVertical: 8 }}>
+            ExoPlayer will snap to 0:00 because the seek index is missing from the primary header.
+          </Text>
+
+          <Button
+            title="Replace in-place (Recommended, 5ms)"
+            onPress={() => handleManualRepair(true)}
+            disabled={isLoading}
+          />
+          <View style={{ height: 8 }} />
+          <Button
+            title="Create copy beside it (_fixed.mkv)"
+            onPress={() => handleManualRepair(false)}
+            disabled={isLoading}
+          />
+        </View>
+      )}
+
+      {error && <Text style={{ color: '#EF4444', marginTop: 10 }}>{error}</Text>}
+    </View>
+  );
+}
+```
+
+#### B. Using the Pre-Built `<VideoSeekRepairModal />` with Manual Selection
+
+If you prefer using PurePlayer's built-in dialog modal (which already has radio options for *"Replace original file"* vs *"Create a copy beside it"*):
+
+```tsx
+import { useVideoSeekFixer, VideoSeekRepairModal } from './player/useMkvSeekFixer';
+
+export function ScreenWithBuiltInModal() {
+  const {
+    inspectAndPrepare,
+    dialogState,
+    confirmRepair,
+    skipRepair,
+    toggleReplaceFile,
+  } = useVideoSeekFixer();
+
+  const onFileSelected = (fileUri: string) => {
+    // inspectAndPrepare checks the file; if unseekable, it opens the modal dialog.
+    // If seekable (or not MKV/WebM), it calls onReady immediately:
+    inspectAndPrepare(fileUri, (playableUri) => {
+      startPlayback(playableUri);
+    });
+  };
+
+  return (
+    <View style={{ flex: 1 }}>
+      {/* Your app content */}
+
+      {/* Render the modal at the root of your screen */}
+      <VideoSeekRepairModal
+        dialogState={dialogState}
+        onConfirm={confirmRepair}
+        onSkip={skipRepair}
+        onToggleReplaceFile={toggleReplaceFile}
+      />
+    </View>
+  );
+}
+```
+
+#### Hook State Reference:
+* `status`: `'idle' | 'checking' | 'repairing' | 'ready' | 'error'`
+* `isLoading`: `boolean` (`true` while `status` is `'checking'` or `'repairing'`)
+* `error`: `string | null`
+* `format`: `'mkv' | 'webm' | undefined`
+* `wasFixed`: `boolean` (`true` if the file was modified)
+* `fixVideo(uri, { replaceFile?: boolean, autoFix?: boolean })`: Async runner. Pass `{ autoFix: false }` to inspect without fixing.
+* `inspectAndPrepare(uri, onReady)`: Opens the built-in modal dialog if the file is unseekable.
+
+---
+
+### Option 3: Direct Async Pipeline Functions (Headless / Download Pipelines)
+
+For background downloaders, services, or scripts that run outside of React and need to **check first and repair automatically without any popup**:
+
+```ts
+import { isVideoSeekableAsync, repairVideoAsync } from './player/useMkvSeekFixer';
+
+// Call right after any video finishes downloading:
+async function onVideoDownloadComplete(downloadedFilePath: string) {
+  // Step 1: Check if the video is seekable
+  const isSeekable = await isVideoSeekableAsync(downloadedFilePath);
+
+  if (!isSeekable) {
+    console.log('Unseekable MKV/WebM detected. Repairing in-place...');
+
+    // Step 2: Automatically repair by replacing the file in-place (no popups, 5ms)
+    const result = await repairVideoAsync(downloadedFilePath, true);
+
+    if (result.success) {
+      console.log('Video repaired successfully:', result.uri);
+    } else {
+      console.error('Repair failed:', result.error);
+    }
+  } else {
+    console.log('Video is already seekable.');
+  }
+}
+```
+
+Or as a single one-step auto-fix (checks seekability internally and only repairs if unseekable):
+
+```ts
+import { checkAndRepairVideoAsync } from './player/useMkvSeekFixer';
+
+// One-liner: checks first; if unseekable, repairs in-place; if seekable, leaves untouched:
+const result = await checkAndRepairVideoAsync(downloadedFilePath, {
+  replaceFile: true, // Overwrite in-place (no extra storage)
+  autoFix: true,     // Automatically fix without user confirmation
+});
+
+console.log('Final playable URI:', result.uri);
+console.log('Was repaired:', result.wasFixed);
+```
+
+### Required Setup in Another Project
+
+To use `useVideoSeekFixer`, `VideoSeekRepairModal`, or `checkAndRepairVideoAsync` in another project:
+1. Copy [useMkvSeekFixer.tsx](./src/player/useMkvSeekFixer.tsx) into your app's `src/player/`.
+2. Copy [PurePlayerMkvFixer.kt](./scripts/android-video-quality/PurePlayerMkvFixer.kt) into `scripts/android-video-quality/`.
+3. Copy [patch-expo-video.cjs](./scripts/patch-expo-video.cjs) into `scripts/`.
+4. In your host project's `package.json`:
+   ```json
+   {
+     "scripts": {
+       "postinstall": "node scripts/patch-expo-video.cjs"
+     },
+     "expo": {
+       "autolinking": {
+         "android": {
+           "buildFromSource": ["expo-video"]
+         }
+       }
+     }
+   }
+   ```
+5. Run `npm install` and build your Android app (`npx expo run:android`).
 
 ## Playback methods and state
 

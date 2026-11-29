@@ -10,6 +10,17 @@ if (version !== '58.0.14') {
 const root = path.join(path.dirname(manifestPath), 'android', 'src', 'main', 'java', 'expo', 'modules', 'video');
 const edits = [
   ['VideoModule.kt', [
+    ['    AsyncFunction("clearVideoCacheAsync") {', `    AsyncFunction("purePlayerCheckMkvSeekable") { uriString: String ->
+      val context = appContext.reactContext ?: throw Exceptions.AppContextLost()
+      expo.modules.video.player.PurePlayerMkvFixer.checkSeekable(context, uriString)
+    }
+
+    AsyncFunction("purePlayerRepairMkv") { uriString: String, replaceInPlace: Boolean ->
+      val context = appContext.reactContext ?: throw Exceptions.AppContextLost()
+      expo.modules.video.player.PurePlayerMkvFixer.repairMkv(context, uriString, replaceInPlace)
+    }
+
+    AsyncFunction("clearVideoCacheAsync") {`],
     ['      Property("maxResolution")', `      AsyncFunction("purePlayerGetVideoQualities") { ref: VideoPlayer ->
         ref.purePlayerVideoQuality.availableHeights()
       }.runOnQueue(Queues.MAIN)
@@ -27,7 +38,7 @@ const edits = [
     ['    override fun onTracksChanged(tracks: Tracks) {', `    override fun onTracksChanged(tracks: Tracks) {
       purePlayerVideoQuality.refresh()`],
     ['  fun prepare() {', `  fun prepare() {
-    purePlayerVideoQuality.reset()`],
+      purePlayerVideoQuality.reset()`],
   ]],
 ];
 
@@ -37,7 +48,7 @@ const updates = edits.map(([file, changes]) => {
   let updated = original.replace(/\r\n/g, '\n');
   for (const [anchor, replacement] of changes) {
     if (updated.includes(replacement)) continue;
-    if (updated.split(anchor).length !== 2) throw new Error(`Could not apply PurePlayer video quality patch to ${file}: ${anchor}`);
+    if (updated.split(anchor).length !== 2) throw new Error(`Could not apply PurePlayer patch to ${file}: ${anchor}`);
     updated = updated.replace(anchor, replacement);
   }
   return { target, original, updated };
@@ -50,3 +61,8 @@ fs.copyFileSync(
   path.join(__dirname, 'android-video-quality', 'PurePlayerVideoQuality.kt'),
   path.join(root, 'player', 'PurePlayerVideoQuality.kt'),
 );
+fs.copyFileSync(
+  path.join(__dirname, 'android-video-quality', 'PurePlayerMkvFixer.kt'),
+  path.join(root, 'player', 'PurePlayerMkvFixer.kt'),
+);
+console.log('Successfully applied PurePlayer patches to expo-video.');
