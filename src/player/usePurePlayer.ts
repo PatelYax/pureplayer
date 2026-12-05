@@ -313,9 +313,10 @@ export function usePurePlayer(
       setVideoSize(size);
       notify({ type: 'videoSizeChanged', ...size });
     }
-    function reportError() {
+    function reportError(cause?: unknown) {
       if (failed || !active) return;
       failed = true;
+      console.error('[PurePlayer] Playback error:', cause ?? 'unknown');
       const message = 'Could not play this video. Check the URL, file access, or video format.';
       setError(message);
       setState('error');
@@ -324,7 +325,7 @@ export function usePurePlayer(
     }
 
     const subscriptions = [
-      engine.addListener('statusChange', ({ status }) => {
+      engine.addListener('statusChange', ({ status, error: statusError }) => {
         const nextState = playbackStates[status];
         const nextBuffering = status === 'loading';
         if (nextBuffering !== buffering) {
@@ -332,7 +333,7 @@ export function usePurePlayer(
           notify({ type: 'bufferingChanged', isBuffering: buffering });
         }
         if (status === 'error') {
-          reportError();
+          reportError(statusError);
           return;
         }
         setState(nextState);
