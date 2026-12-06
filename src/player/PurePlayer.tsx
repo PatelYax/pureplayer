@@ -447,7 +447,7 @@ function PlayerSession({
   useImperativeHandle(ref, () => playerControls);
   const insets = useSafeAreaInsets();
   const edge = Platform.isTV ? 24 : 14;
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(!Platform.isTV);
   const [pauseDetailsVisible, setPauseDetailsVisible] = useState(false);
   const [pauseActivity, setPauseActivity] = useState(0);
   const [dismissedAction, setDismissedAction] = useState<string | null>(null);
@@ -520,7 +520,8 @@ function PlayerSession({
   const canShowPauseDetails = controls && hasPauseMetadata && !player.playRequested && !player.isPlaying &&
     !player.ended && !player.error && !trackSettings && !cast.casting;
   const showPauseDetails = canShowPauseDetails && pauseDetailsVisible;
-  const showControls = controls && controlsVisible && !showPauseDetails && !isPosterLoading;
+  const isInitialLoading = loading && duration === null;
+  const showControls = controls && controlsVisible && !showPauseDetails && !isPosterLoading && !isInitialLoading;
   const gestures = useSeekGestures(player.position, duration, player.seekTo, controls && !seekDisabled && !trackSettings && !showPauseDetails && !cast.casting, showControls);
   const tvSeekPreview = Platform.isTV ? gestures.preview : null;
   const timelinePreview = scrubPosition ?? tvSeekPreview;
@@ -580,14 +581,7 @@ function PlayerSession({
       dismissPauseDetails();
       return;
     }
-    // Only open PauseDetails on Down when controls & track menu are hidden;
-    // pressing Up when controls are visible must navigate freely to Audio/Subtitles/Back.
-    if (eventType === 'down' && !showControls && !trackSettings && hasPauseMetadata) {
-      if (player.isPlaying) player.pause();
-      setPauseDetailsVisible(true);
-      return;
-    }
-    if (!showControls && (eventType === 'up' || eventType === 'select')) {
+    if (!showControls && (eventType === 'up' || eventType === 'down' || eventType === 'select')) {
       setControlsVisible(true);
     }
     noteControlsActivity();
