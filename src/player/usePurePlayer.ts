@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/immutability, react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
 import { useVideoPlayer, type AudioTrack, type SubtitleTrack } from 'expo-video';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, Platform, ToastAndroid } from 'react-native';
 import { getTrackDuplicateInfo, normalizeLanguageName } from './TrackSettings';
 import { checkAndRepairVideoAsync } from './useMkvSeekFixer';
 
@@ -217,6 +217,22 @@ export function usePurePlayer(
   const [error, setError] = useState<string | null>(null);
   const latestPositionRef = useRef(options?.initialPosition ?? 0);
   const latestDurationRef = useRef<number | null>(null);
+  const lastGoodAudioRef = useRef<AudioTrack | null>(null);
+  const lastGoodQualityRef = useRef<VideoQuality>('auto');
+  const pendingTrackRevertRef = useRef<{
+    prevAudio?: AudioTrack | null;
+    prevQuality?: VideoQuality;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+
+  function armTrackRevert(next: { prevAudio?: AudioTrack | null; prevQuality?: VideoQuality }, onConfirmed?: () => void) {
+    if (pendingTrackRevertRef.current) clearTimeout(pendingTrackRevertRef.current.timer);
+    const timer = setTimeout(() => {
+      pendingTrackRevertRef.current = null;
+      onConfirmed?.();
+    }, 4000);
+    pendingTrackRevertRef.current = { ...next, timer };
+  }
   const notify = useEffectEvent((event: EventPayload) => {
     onEvent?.({ ...event, sourceId: source.id });
   });
@@ -333,6 +349,42 @@ export function usePurePlayer(
           notify({ type: 'bufferingChanged', isBuffering: buffering });
         }
         if (status === 'error') {
+          const revert = pendingTrackRevertRef.current;
+          if (revert) {
+            clearTimeout(revert.timer);
+            pendingTrackRevertRef.current = null;
+            console.warn('[PurePlayer] Selected track not supported, reverting:', statusError);
+            if (revert.prevAudio !== undefined) {
+              engine.audioTrack = revert.prevAudio;
+              setAudioTrack(revert.prevAudio);
+              if (revert.prevAudio) {
+                const audioInfo = getTrackDuplicateInfo(revert.prevAudio, engine.availableAudioTracks);
+                const subInfo = engine.subtitleTrack ? getTrackDuplicateInfo(engine.subtitleTrack, engine.availableSubtitleTracks) : null;
+                options?.onTracksChanged?.({
+                  audioLanguage: audioInfo.baseLanguage,
+                  audioDuplicateIndex: audioInfo.duplicateIndex,
+                  audioTrackIndex: audioInfo.duplicateIndex,
+                  subtitleLanguage: subInfo?.baseLanguage ?? null,
+                  subtitleDuplicateIndex: subInfo?.duplicateIndex ?? null,
+                  subtitleTrackIndex: subInfo?.duplicateIndex ?? null,
+                  quality: lastGoodQualityRef.current,
+                });
+              }
+            }
+            if (revert.prevQuality !== undefined && engine.purePlayerSetVideoQuality) {
+              void engine.purePlayerSetVideoQuality(revert.prevQuality === 'auto' ? null : revert.prevQuality).catch(() => {});
+              setVideoQuality(revert.prevQuality);
+            }
+            const resumePos = latestPositionRef.current;
+            if (Number.isFinite(resumePos) && resumePos > 0) {
+              engine.currentTime = resumePos;
+            }
+            engine.play();
+            if (Platform.OS === 'android') {
+              ToastAndroid.show('Selected audio/quality is not supported. Reverted.', ToastAndroid.SHORT);
+            }
+            return;
+          }
           reportError(statusError);
           return;
         }
@@ -375,6 +427,11 @@ export function usePurePlayer(
             const targetIdx = Math.max(0, Math.min(prefIndex - 1, matchingAudioTracks.length - 1));
             const matchedAudio = matchingAudioTracks[targetIdx];
             if (matchedAudio && matchedAudio.id !== engine.audioTrack?.id) {
+              const fallbackAudio = engine.audioTrack ?? null;
+              lastGoodAudioRef.current = fallbackAudio;
+              armTrackRevert({ prevAudio: fallbackAudio }, () => {
+                lastGoodAudioRef.current = matchedAudio;
+              });
               engine.audioTrack = matchedAudio;
             }
           }
@@ -555,6 +612,10 @@ export function usePurePlayer(
 
   const commands: PlayerControls = {
     selectAudio: (track: AudioTrack) => {
+      const prevAudio = lastGoodAudioRef.current ?? engine.audioTrack ?? null;
+      armTrackRevert({ prevAudio }, () => {
+        lastGoodAudioRef.current = track;
+      });
       engine.audioTrack = track;
       setAudioTrack(track);
       const audioInfo = getTrackDuplicateInfo(track, audioTracks);
@@ -591,6 +652,10 @@ export function usePurePlayer(
       if (quality !== 'auto' && (!Number.isInteger(quality) || quality <= 0 || !videoQualities.includes(quality))) {
         throw new Error('Select one of the available video resolutions.');
       }
+      const prevQuality = lastGoodQualityRef.current;
+      armTrackRevert({ prevQuality }, () => {
+        lastGoodQualityRef.current = quality;
+      });
       await engine.purePlayerSetVideoQuality(quality === 'auto' ? null : quality);
       setVideoQuality(quality);
       onEvent?.({ type: 'videoQualityChanged', sourceId: source.id, quality });
