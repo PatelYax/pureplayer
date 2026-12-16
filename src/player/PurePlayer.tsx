@@ -112,7 +112,8 @@ export function SkipTimedButton({
     };
   }, [fadeAnim, progressAnim]);
 
-  function handlePress() {
+  function handlePress(e?: { stopPropagation?: () => void }) {
+    e?.stopPropagation?.();
     if (dismissedRef.current) return;
     dismissedRef.current = true;
     onPress();
@@ -581,7 +582,7 @@ function PlayerSession({
       dismissPauseDetails();
       return;
     }
-    if (!showControls && (eventType === 'up' || eventType === 'down' || eventType === 'select')) {
+    if (!showControls && (eventType === 'up' || eventType === 'down' || (eventType === 'select' && !(showAction || showIntroProp)))) {
       setControlsVisible(true);
     }
     noteControlsActivity();
@@ -996,6 +997,7 @@ function PlayerSession({
                   label={activeAction.label}
                   preferredFocus={!showControls}
                   onPress={() => {
+                    setControlsVisible(false);
                     onEvent?.({ type: 'timedActionPressed', sourceId: source.id, actionId: activeAction.id, position: actionPosition });
                     activeAction.onPress(playerControls);
                   }}
@@ -1009,6 +1011,7 @@ function PlayerSession({
                   label="Skip Intro"
                   preferredFocus={!showControls}
                   onPress={() => {
+                    setControlsVisible(false);
                     if (introEnd !== null) player.seekTo(introEnd);
                   }}
                   onDismiss={() => {

@@ -7,13 +7,13 @@ import type { PlayerSource } from './usePurePlayer';
 const CAST_CHANNEL_ID = 'pureplayer_cast';
 const CAST_NOTIF_ID = 'pureplayer_active_cast';
 
-function getContentType(source: PlayerSource) {
+function getContentType(source: PlayerSource): string {
   const path = source.uri.split(/[?#]/, 1)[0].toLowerCase();
   if (source.format === 'hls' || (source.format !== 'dash' && path.endsWith('.m3u8'))) return 'application/x-mpegURL';
   if (source.format === 'dash' || path.endsWith('.mpd')) return 'application/dash+xml';
   if (path.endsWith('.webm')) return 'video/webm';
-  if (path.endsWith('.mp4') || path.endsWith('.m4v')) return 'video/mp4';
-  return undefined;
+  if (path.endsWith('.mkv')) return 'video/x-matroska';
+  return 'video/mp4';
 }
 
 function langMatches(trackLang: string | undefined, targetLang: string | null | undefined): boolean {
@@ -28,9 +28,11 @@ async function syncTracksOnReceiver(
   audioLang: string | null | undefined,
   subtitleLang: string | null | undefined,
 ) {
+  if (!audioLang && !subtitleLang) return;
   try {
     const status = await session.client.getMediaStatus();
-    const tracks = (status?.mediaInfo?.mediaTracks ?? []) as {
+    if (!status || (status.playerState !== 'playing' && status.playerState !== 'paused')) return;
+    const tracks = (status.mediaInfo?.mediaTracks ?? []) as {
       id: number;
       type?: string;
       language?: string;
@@ -46,7 +48,9 @@ async function syncTracksOnReceiver(
       const subMatch = tracks.find((t) => t.type === 'text' && langMatches(t.language, subtitleLang));
       if (subMatch) activeIds.push(subMatch.id);
     }
-    await session.client.setActiveTrackIds(activeIds);
+    if (activeIds.length > 0) {
+      await session.client.setActiveTrackIds(activeIds);
+    }
   } catch {
     // Receiver may not expose separate mediaTracks for single-track streams
   }
@@ -132,12 +136,16 @@ export function usePlaybackCast(
     let cancelled = false;
     (async () => {
       try {
+        const perm = await Notifications.getPermissionsAsync();
+        if (perm.status !== 'granted') {
+          const req = await Notifications.requestPermissionsAsync();
+          if (req.status !== 'granted') return;
+        }
         await Notifications.setNotificationChannelAsync(CAST_CHANNEL_ID, {
           name: 'Active Cast',
           importance: 2,
           sound: null,
           enableVibrate: false,
-          vibrationPattern: [],
           showBadge: false,
         });
         if (cancelled) return;
@@ -150,7 +158,7 @@ export function usePlaybackCast(
             data: { action: 'open_cast_controls' },
             sticky: true,
             autoDismiss: false,
-            vibrate: [],
+            priority: Notifications.AndroidNotificationPriority.LOW,
           },
           trigger: { channelId: CAST_CHANNEL_ID },
         });
@@ -194,12 +202,13 @@ export function usePlaybackCast(
       pause();
       setCasting(true);
 
-      await syncTracksOnReceiver(session, initAudio, initSub);
-      retryTimer = setTimeout(() => {
-        if (active && session) {
-          void syncTracksOnReceiver(session, initAudio, initSub);
-        }
-      }, 1500);
+      if (initAudio || initSub) {
+        retryTimer = setTimeout(() => {
+          if (active && session) {
+            void syncTracksOnReceiver(session, initAudio, initSub);
+          }
+        }, 2500);
+      }
     }
 
     void load().catch((cause: unknown) => {
