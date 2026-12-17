@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useState } from 'react';
 import { Platform } from 'react-native';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import GoogleCast, { PlayServicesState, type CastSession } from 'react-native-google-cast';
 import * as Notifications from 'expo-notifications';
 import type { PlayerSource } from './usePurePlayer';
@@ -185,14 +186,26 @@ export function usePlaybackCast(
 
     async function load() {
       setError(null);
+      let castUrl = uri;
+      if (uri.startsWith('file://')) {
+        const mod = requireOptionalNativeModule<{
+          purePlayerStartLocalServer?: (fileUri: string) => Promise<string>;
+        }>('ExpoVideo');
+        if (!mod?.purePlayerStartLocalServer) {
+          throw new Error('Local Cast server unavailable. Rebuild Android app.');
+        }
+        castUrl = await mod.purePlayerStartLocalServer(uri);
+        if (!active || !session) return;
+      }
+
       const status = await session?.client.getMediaStatus();
       if (!active || !session) return;
-      if (status?.mediaInfo?.contentUrl !== uri || status.playerState === 'idle') {
+      if (status?.mediaInfo?.contentUrl !== castUrl || status.playerState === 'idle') {
         await session.client.loadMedia({
           autoplay: true,
           startTime,
           mediaInfo: {
-            contentUrl: uri,
+            contentUrl: castUrl,
             contentType,
             metadata: { type: 'generic', title: mediaTitle, subtitle: mediaSubtitle },
           },
@@ -219,6 +232,14 @@ export function usePlaybackCast(
     return () => {
       active = false;
       if (retryTimer) clearTimeout(retryTimer);
+      if (uri.startsWith('file://')) {
+        try {
+          const mod = requireOptionalNativeModule<{
+            purePlayerStopLocalServer?: () => Promise<void>;
+          }>('ExpoVideo');
+          void mod?.purePlayerStopLocalServer?.();
+        } catch {}
+      }
     };
   }, [enabled, session, uri, contentType]);
 
@@ -244,6 +265,12 @@ export function usePlaybackCast(
     } catch (cause) {
       console.warn('PurePlayer could not stop Google Cast session.', cause);
     }
+    try {
+      const mod = requireOptionalNativeModule<{
+        purePlayerStopLocalServer?: () => Promise<void>;
+      }>('ExpoVideo');
+      void mod?.purePlayerStopLocalServer?.();
+    } catch {}
   }, []);
 
   return {

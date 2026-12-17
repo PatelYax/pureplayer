@@ -430,7 +430,7 @@ function PlayerSession({
   const screen = Dimensions.get('screen');
   const cast = usePlaybackCast(
     controls && Platform.OS === 'android' && !Platform.isTV && Math.min(screen.width, screen.height) < 600 &&
-    /^https?:\/\//i.test(source.uri),
+    /^(?:https?|file):\/\//i.test(source.uri),
     source,
     () => player.getPlaybackSnapshot().position,
     player.pause,
@@ -907,7 +907,15 @@ function PlayerSession({
                   {(player.videoQualities.length > 1 || player.videoQuality !== 'auto') && (
                     <IconButton icon="quality" label="Video quality" compact onPress={() => setTrackSettings('quality')} />
                   )}
-                  {cast.available && <CastButton accessibilityLabel="Cast" tintColor={colors.text} style={styles.compactIcon} />}
+                  {cast.available && (
+                    <View style={[styles.iconButton, styles.compactIcon]}>
+                      <CastButton
+                        accessibilityLabel="Cast"
+                        tintColor={colors.text}
+                        style={{ width: 24, height: 24, tintColor: colors.text }}
+                      />
+                    </View>
+                  )}
                 </View>
               </View>
               <View pointerEvents="box-none" style={styles.center}>

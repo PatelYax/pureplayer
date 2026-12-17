@@ -20,6 +20,14 @@ const edits = [
       expo.modules.video.player.PurePlayerMkvFixer.repairMkv(context, uriString, replaceInPlace)
     }
 
+    AsyncFunction("purePlayerStartLocalServer") { fileUriString: String ->
+      PurePlayerLocalCastServer.start(fileUriString)
+    }
+
+    AsyncFunction("purePlayerStopLocalServer") {
+      PurePlayerLocalCastServer.stop()
+    }
+
     AsyncFunction("clearVideoCacheAsync") {`],
     ['      Property("maxResolution")', `      AsyncFunction("purePlayerGetVideoQualities") { ref: VideoPlayer ->
         ref.purePlayerVideoQuality.availableHeights()
@@ -64,5 +72,9 @@ fs.copyFileSync(
 fs.copyFileSync(
   path.join(__dirname, 'android-video-quality', 'PurePlayerMkvFixer.kt'),
   path.join(root, 'player', 'PurePlayerMkvFixer.kt'),
+);
+fs.copyFileSync(
+  path.join(__dirname, 'android-video-quality', 'PurePlayerLocalCastServer.kt'),
+  path.join(root, 'PurePlayerLocalCastServer.kt'),
 );
 console.log('Successfully applied PurePlayer patches to expo-video.');
