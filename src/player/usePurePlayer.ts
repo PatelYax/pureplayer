@@ -170,19 +170,19 @@ const playbackStates = {
   error: 'error',
 } as const;
 
-// expo-video's Android default keeps only 20 s ahead and resumes after 2 s, so HLS stalls briefly on
-// every slow segment fetch. Buffer further ahead (ExoPlayer's own default is 50 s) and refill more
-// before resuming. The byte cap stays automatic, so 4K streams cannot exhaust TV memory.
+// ExoPlayer's automatic byte cap (maxBufferBytes: 0) defaults to ~12.5 MB, which is under 1 s
+// for 50–80 GB 4K Remux/DV streams (~10–16 MB/s). Use an explicit 96–128 MB cap so high-bitrate
+// streams buffer ~8–12 s ahead on 200 Mbps connections without exhausting TV/mobile RAM.
 const TV_BUFFER_OPTIONS = {
-  preferredForwardBufferDuration: 50,
-  minBufferForPlayback: 3,
-  maxBufferBytes: 0,
+  preferredForwardBufferDuration: 30,
+  minBufferForPlayback: 2,
+  maxBufferBytes: 96 * 1024 * 1024,
   prioritizeTimeOverSizeThreshold: false,
 };
 const MOBILE_BUFFER_OPTIONS = {
   preferredForwardBufferDuration: 30,
   minBufferForPlayback: 2,
-  maxBufferBytes: 0,
+  maxBufferBytes: 128 * 1024 * 1024,
   prioritizeTimeOverSizeThreshold: false,
 };
 

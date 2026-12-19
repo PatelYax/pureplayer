@@ -40,15 +40,32 @@ async function syncTracksOnReceiver(
     }[];
     if (tracks.length === 0) return;
 
+    const currentActiveIds = new Set<number>(status.activeTrackIds ?? []);
     const activeIds: number[] = [];
-    if (audioLang) {
-      const audioMatch = tracks.find((t) => t.type === 'audio' && langMatches(t.language, audioLang));
-      if (audioMatch) activeIds.push(audioMatch.id);
+
+    // Preserve active video track (or first video track) so Cast never drops video
+    const videoTracks = tracks.filter((t) => t.type === 'video');
+    const activeVideo = videoTracks.find((t) => currentActiveIds.has(t.id)) ?? videoTracks[0];
+    if (activeVideo) activeIds.push(activeVideo.id);
+
+    // Always keep an audio track active (matched language, else currently active, else first audio track)
+    const audioTracks = tracks.filter((t) => t.type === 'audio');
+    if (audioTracks.length > 0) {
+      const audioMatch = audioLang
+        ? audioTracks.find((t) => langMatches(t.language, audioLang))
+        : undefined;
+      const activeAudio =
+        audioMatch ??
+        audioTracks.find((t) => currentActiveIds.has(t.id)) ??
+        audioTracks[0];
+      if (activeAudio) activeIds.push(activeAudio.id);
     }
+
     if (subtitleLang) {
       const subMatch = tracks.find((t) => t.type === 'text' && langMatches(t.language, subtitleLang));
       if (subMatch) activeIds.push(subMatch.id);
     }
+
     if (activeIds.length > 0) {
       await session.client.setActiveTrackIds(activeIds);
     }
